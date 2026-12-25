@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Firefox YouTube VPN Bridge & Downloader",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "پل ارتباطی دانلودر یوتیوب برای عبور ۱۰۰٪ ترافیک و دانلودها از اینترنت/VPN فایرفاکس و همگام‌سازی خودکار کوکی یوتیوب",
   "icons": {
     "48": "icons/icon.svg",

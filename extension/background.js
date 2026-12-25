@@ -1,31 +1,46 @@
-/* Firefox Background Bridge Worker
- * Executes yt-dlp HTTP/HTTPS requests inside Firefox so all YouTube & googlevideo.com
- * traffic automatically traverses Firefox's active VPN/proxy extension, while syncing
- * Firefox's live logged-in YouTube cookies to the local Python engine on 127.0.0.1:8787.
+/* Firefox Background Bridge Worker (v1.1.0)
+ * Uses a dedicated bridge port (127.0.0.1:8788) and a single non-blocking batch
+ * dispatcher so Firefox's 6-connection-per-host pool never deadlocks against UI tabs.
+ * All YouTube & googlevideo.com requests execute via Firefox's fetch() (routing 100%
+ * through Firefox's active VPN extension) with watchdog timeouts and live abort support.
  */
 
-const EXT_VERSION = "1.0.0";
-const DEFAULT_SERVER = "http://127.0.0.1:8787";
-const WORKER_COUNT = 4;
+const EXT_VERSION = "1.1.0";
+const UI_SERVER = "http://127.0.0.1:8787";
+const BRIDGE_CANDIDATES = ["http://127.0.0.1:8788", "http://127.0.0.1:8787"];
+const MAX_CONCURRENT_TASKS = 4;
+const HEADER_TIMEOUT_MS = 48000;
+const CHUNK_TIMEOUT_MS = 45000;
 const STREAM_FLUSH_BYTES = 256 * 1024;
 
-let serverBase = DEFAULT_SERVER;
+let bridgeBase = BRIDGE_CANDIDATES[0];
+let uiBase = UI_SERVER;
 let isBackendConnected = false;
 let lastCookieSyncOk = false;
 let lastHasYtLogin = false;
 
-// Maps for webRequest header injection & Content-Encoding tracking
-const pendingTasks = new Map();   // taskId -> { headers: Object, origHost: string }
-const reqIdToTask = new Map();    // webRequest.requestId -> taskId
-const encodedTasks = new Set();   // taskIds where wire response carried Content-Encoding
+const pendingTasks = new Map();       // taskId -> { headers: Object, origHost: string }
+const reqIdToTask = new Map();        // webRequest.requestId -> taskId
+const encodedTasks = new Set();       // taskIds where wire response carried Content-Encoding
+const inFlightControllers = new Map();// taskId -> AbortController
 
-async function loadServerUrl() {
-  try {
-    const saved = await browser.storage.local.get("serverBase");
-    if (saved && saved.serverBase) {
-      serverBase = saved.serverBase.replace(/\/+$/, "");
-    }
-  } catch (_) {}
+let slotWaiters = [];
+function notifySlotFreed() {
+  const waiters = slotWaiters;
+  slotWaiters = [];
+  for (const resolve of waiters) resolve();
+}
+function waitForFreeSlot(maxWaitMs = 1500) {
+  if (inFlightControllers.size < MAX_CONCURRENT_TASKS) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, maxWaitMs);
+    slotWaiters.push(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 function isSameCookieSite(hostA, hostB) {
@@ -33,8 +48,10 @@ function isSameCookieSite(hostA, hostB) {
   const a = hostA.toLowerCase();
   const b = hostB.toLowerCase();
   if (a === b) return true;
-  if ((a === "youtube.com" || a.endsWith(".youtube.com")) &&
-      (b === "youtube.com" || b.endsWith(".youtube.com"))) {
+  if (
+    (a === "youtube.com" || a.endsWith(".youtube.com")) &&
+    (b === "youtube.com" || b.endsWith(".youtube.com"))
+  ) {
     return true;
   }
   return false;
@@ -67,15 +84,10 @@ browser.webRequest.onBeforeSendHeaders.addListener(
     const allowAuthHeaders = isSameCookieSite(curHost, meta.origHost);
 
     const desired = meta.headers || {};
-    const overrideNames = new Set(
-      Object.keys(desired).map((k) => k.toLowerCase())
-    );
+    const overrideNames = new Set(Object.keys(desired).map((k) => k.toLowerCase()));
     overrideNames.add("x-ytbridge-id");
 
-    const filtered = reqHeaders.filter(
-      (h) => !overrideNames.has(h.name.toLowerCase())
-    );
-
+    const filtered = reqHeaders.filter((h) => !overrideNames.has(h.name.toLowerCase()));
     for (const [k, v] of Object.entries(desired)) {
       const low = k.toLowerCase();
       if ((low === "cookie" || low === "authorization") && !allowAuthHeaders) {
@@ -95,7 +107,11 @@ browser.webRequest.onHeadersReceived.addListener(
     const taskId = reqIdToTask.get(details.requestId);
     if (!taskId) return;
     for (const h of details.responseHeaders || []) {
-      if (h.name.toLowerCase() === "content-encoding" && h.value && h.value.toLowerCase() !== "identity") {
+      if (
+        h.name.toLowerCase() === "content-encoding" &&
+        h.value &&
+        h.value.toLowerCase() !== "identity"
+      ) {
         encodedTasks.add(taskId);
         break;
       }
@@ -130,6 +146,18 @@ function concatChunks(chunks, totalLen) {
   return out;
 }
 
+async function readWithTimeout(reader, timeoutMs) {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Stream chunk read timed out over VPN")), timeoutMs);
+  });
+  try {
+    return await Promise.race([reader.read(), timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function syncYoutubeCookies() {
   try {
     const all = await browser.cookies.getAll({});
@@ -154,7 +182,7 @@ async function syncYoutubeCookies() {
       lines.push(`${domain}\t${includeSub}\t${path}\t${secure}\t${exp}\t${c.name}\t${c.value}`);
     }
 
-    const res = await fetch(`${serverBase}/api/bridge/cookies`, {
+    const res = await fetch(`${bridgeBase}/api/bridge/cookies`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -206,6 +234,9 @@ async function executeTask(task) {
   });
 
   const ac = new AbortController();
+  inFlightControllers.set(task.id, ac);
+  let headerTimer = setTimeout(() => ac.abort(), HEADER_TIMEOUT_MS);
+
   try {
     const fetchOpts = {
       method: task.method || "GET",
@@ -220,8 +251,10 @@ async function executeTask(task) {
     }
 
     const resp = await fetch(task.url, fetchOpts);
-    const wasCompressed = encodedTasks.has(task.id);
+    clearTimeout(headerTimer);
+    headerTimer = null;
 
+    const wasCompressed = encodedTasks.has(task.id);
     const respHeaders = {};
     for (const [k, v] of resp.headers.entries()) {
       const low = k.toLowerCase();
@@ -230,7 +263,7 @@ async function executeTask(task) {
       respHeaders[k] = v;
     }
 
-    const metaRes = await fetch(`${serverBase}/api/bridge/meta`, {
+    const metaRes = await fetch(`${bridgeBase}/api/bridge/meta`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -247,7 +280,7 @@ async function executeTask(task) {
     }
 
     if (task.method === "HEAD" || !resp.body) {
-      await fetch(`${serverBase}/api/bridge/chunk?id=${encodeURIComponent(task.id)}&eof=1`, {
+      await fetch(`${bridgeBase}/api/bridge/chunk?id=${encodeURIComponent(task.id)}&eof=1`, {
         method: "POST",
         body: new Uint8Array(0),
       });
@@ -259,19 +292,20 @@ async function executeTask(task) {
     let bufferedBytes = 0;
 
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithTimeout(reader, CHUNK_TIMEOUT_MS);
       if (value && value.byteLength > 0) {
         bufferChunks.push(value);
         bufferedBytes += value.byteLength;
       }
 
       if ((done || bufferedBytes >= STREAM_FLUSH_BYTES) && (bufferedBytes > 0 || done)) {
-        const payload = bufferedBytes > 0 ? concatChunks(bufferChunks, bufferedBytes) : new Uint8Array(0);
+        const payload =
+          bufferedBytes > 0 ? concatChunks(bufferChunks, bufferedBytes) : new Uint8Array(0);
         bufferChunks = [];
         bufferedBytes = 0;
 
         const chunkRes = await fetch(
-          `${serverBase}/api/bridge/chunk?id=${encodeURIComponent(task.id)}&eof=${done ? "1" : "0"}`,
+          `${bridgeBase}/api/bridge/chunk?id=${encodeURIComponent(task.id)}&eof=${done ? "1" : "0"}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/octet-stream" },
@@ -289,8 +323,9 @@ async function executeTask(task) {
       if (done) break;
     }
   } catch (err) {
+    if (headerTimer) clearTimeout(headerTimer);
     try {
-      await fetch(`${serverBase}/api/bridge/meta`, {
+      await fetch(`${bridgeBase}/api/bridge/meta`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -300,40 +335,85 @@ async function executeTask(task) {
       });
     } catch (_) {}
   } finally {
+    if (headerTimer) clearTimeout(headerTimer);
     pendingTasks.delete(task.id);
     encodedTasks.delete(task.id);
+    inFlightControllers.delete(task.id);
+    notifySlotFreed();
   }
 }
 
-async function sleep(ms) {
+function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function pollWorkerLoop(workerIdx) {
+async function probeBridgeEndpoint() {
+  for (const candidate of BRIDGE_CANDIDATES) {
+    try {
+      const r = await fetch(`${candidate}/api/bridge/status`, { cache: "no-store" });
+      if (r.ok) {
+        bridgeBase = candidate;
+        return true;
+      }
+    } catch (_) {}
+  }
+  return false;
+}
+
+async function dispatcherLoop() {
   while (true) {
     try {
-      const res = await fetch(`${serverBase}/api/bridge/poll?wait=18&w=${workerIdx}`, {
-        method: "GET",
-        headers: { "X-Extension-Version": EXT_VERSION },
-        cache: "no-store",
-      });
+      if (!isBackendConnected) {
+        const ok = await probeBridgeEndpoint();
+        if (!ok) {
+          updateBadge(false);
+          await sleep(2200);
+          continue;
+        }
+      }
+
+      if (inFlightControllers.size >= MAX_CONCURRENT_TASKS) {
+        await waitForFreeSlot(1500);
+      }
+      const capacity = Math.max(1, MAX_CONCURRENT_TASKS - inFlightControllers.size);
+
+      const res = await fetch(
+        `${bridgeBase}/api/bridge/poll?wait=8&max=${capacity}`,
+        {
+          method: "GET",
+          headers: { "X-Extension-Version": EXT_VERSION },
+          cache: "no-store",
+        }
+      );
+
       if (!res.ok) {
         updateBadge(false);
-        await sleep(2500);
+        await sleep(2000);
         continue;
       }
+
       const wasOffline = !isBackendConnected;
       updateBadge(true);
-      if (wasOffline && workerIdx === 0) {
-        syncYoutubeCookies();
+      if (wasOffline) {
+        void syncYoutubeCookies();
       }
+
       const data = await res.json();
-      if (data && data.task) {
-        await executeTask(data.task);
+      if (data && Array.isArray(data.aborted_ids)) {
+        for (const aid of data.aborted_ids) {
+          const ctrl = inFlightControllers.get(aid);
+          if (ctrl) ctrl.abort();
+        }
+      }
+
+      const tasks = (data && data.tasks) || (data && data.task ? [data.task] : []);
+      for (const t of tasks) {
+        // Non-blocking dispatch so the poll loop immediately handles aborts & new tasks!
+        void executeTask(t);
       }
     } catch (_) {
       updateBadge(false);
-      await sleep(2500);
+      await sleep(2000);
     }
   }
 }
@@ -344,7 +424,8 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "GET_STATE") {
     sendResponse({
       connected: isBackendConnected,
-      serverBase,
+      serverBase: uiBase,
+      bridgeBase,
       hasLogin: lastHasYtLogin,
       cookieSyncOk: lastCookieSyncOk,
     });
@@ -358,8 +439,8 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === "OPEN_PANEL") {
     const targetUrl = msg.youtubeUrl
-      ? `${serverBase}/?url=${encodeURIComponent(msg.youtubeUrl)}`
-      : `${serverBase}/`;
+      ? `${uiBase}/?url=${encodeURIComponent(msg.youtubeUrl)}`
+      : `${uiBase}/`;
     browser.tabs.create({ url: targetUrl });
     sendResponse({ ok: true });
     return false;
@@ -368,9 +449,4 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return false;
 });
 
-(async () => {
-  await loadServerUrl();
-  for (let i = 0; i < WORKER_COUNT; i++) {
-    pollWorkerLoop(i);
-  }
-})();
+void dispatcherLoop();

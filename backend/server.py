@@ -32,6 +32,7 @@ from backend.downloader import (
 
 UI_HTML_PATH = Path(__file__).resolve().parent.parent / "ui" / "index.html"
 DEFAULT_PORT = 8787
+DEFAULT_BRIDGE_PORT = 8788
 
 
 def _open_in_firefox_or_default(url: str) -> None:
@@ -72,6 +73,9 @@ class BridgeAppHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Extension-Version")
+        # Release socket immediately so Firefox's 6-connection-per-host pool never saturates!
+        self.send_header("Connection", "close")
+        self.close_connection = True
 
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -110,6 +114,8 @@ class BridgeAppHandler(BaseHTTPRequestHandler):
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(html)))
+            self.send_header("Connection", "close")
+            self.close_connection = True
             self.end_headers()
             self.wfile.write(html)
             return
@@ -134,15 +140,26 @@ class BridgeAppHandler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/bridge/poll":
-            wait_sec = float(qs.get("wait", ["18"])[0])
+            wait_sec = float(qs.get("wait", ["8"])[0])
+            max_tasks = int(qs.get("max", ["0"])[0])
             ext_ver = self.headers.get("X-Extension-Version", "")
             ua = self.headers.get("User-Agent", "")
-            task = self.bridge.poll_next_task(
-                wait_seconds=min(max(wait_sec, 0.05), 25.0),
-                version=ext_ver,
-                user_agent=ua,
-            )
-            self._send_json({"task": task})
+            clamped_wait = min(max(wait_sec, 0.05), 15.0)
+            if max_tasks >= 1:
+                tasks, aborted_ids = self.bridge.poll_tasks(
+                    wait_seconds=clamped_wait,
+                    max_tasks=max_tasks,
+                    version=ext_ver,
+                    user_agent=ua,
+                )
+                self._send_json({"tasks": tasks, "aborted_ids": aborted_ids})
+            else:
+                task = self.bridge.poll_next_task(
+                    wait_seconds=clamped_wait,
+                    version=ext_ver,
+                    user_agent=ua,
+                )
+                self._send_json({"task": task})
             return
 
         if route == "/api/status":
@@ -336,27 +353,39 @@ def create_server(
 
 
 def main() -> None:
-    """Start the local server on port 8787 and open the dashboard inside Firefox."""
-    server = None
-    for candidate_port in (DEFAULT_PORT, 8788, 0):
+    """Start the UI server (port 8787) and dedicated Firefox bridge server (port 8788)."""
+    ui_server = None
+    for candidate_port in (DEFAULT_PORT, 8789, 0):
         try:
-            server = create_server("127.0.0.1", candidate_port)
+            ui_server = create_server("127.0.0.1", candidate_port)
             break
         except OSError:
             continue
-    if server is None:
-        raise RuntimeError("Could not bind local server port.")
+    if ui_server is None:
+        raise RuntimeError("Could not bind local UI server port.")
 
-    actual_port = server.server_address[1]
+    # Dedicated port 8788 for Firefox Extension bridge so browser per-origin connection limits never collide with UI tabs
+    bridge_server = None
+    try:
+        bridge_server = create_server("127.0.0.1", DEFAULT_BRIDGE_PORT)
+        threading.Thread(target=bridge_server.serve_forever, daemon=True).start()
+    except OSError:
+        bridge_server = None
+
+    actual_port = ui_server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}"
-    print(f"Firefox YouTube Bridge & Downloader is running at: {url}")
-    print("Load the extension from extension/manifest.json in Firefox (about:debugging).")
+    print(f"Firefox YouTube Bridge & Downloader UI is running at: {url}")
+    if bridge_server:
+        print(f"Dedicated Firefox Extension Bridge port active on: http://127.0.0.1:{DEFAULT_BRIDGE_PORT}")
+    print("Load/Reload the extension from extension/manifest.json in Firefox (about:debugging).")
     print("Press Ctrl+C to stop.")
 
     threading.Timer(0.6, lambda: _open_in_firefox_or_default(url)).start()
     try:
-        server.serve_forever()
+        ui_server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down...")
     finally:
-        server.server_close()
+        ui_server.server_close()
+        if bridge_server:
+            bridge_server.server_close()

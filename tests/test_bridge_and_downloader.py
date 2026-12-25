@@ -62,79 +62,85 @@ def test_end_to_end_firefox_extension_bridge_streaming() -> None:
         # 2. Poll and execute tasks like extension/background.js
         while not stop_ext.is_set():
             try:
-                with urllib.request.urlopen(
-                    f"{base_url}/api/bridge/poll?wait=0.4", timeout=3
-                ) as resp:
+                with urllib.request.urlopen(f"{base_url}/api/bridge/poll?wait=0.4&max=4", timeout=3) as resp:
+                    assert resp.headers.get("Connection", "").lower() == "close"
                     payload = json.loads(resp.read().decode("utf-8"))
             except Exception:
                 break
 
-            task = payload.get("task")
-            if not task:
-                continue
+            tasks = payload.get("tasks") or []
+            for task in tasks:
+                received_tasks.append(task)
+                t_id = task["id"]
 
-            received_tasks.append(task)
-            t_id = task["id"]
+                if "flaky-once" in task["url"] and sum(1 for r in received_tasks if "flaky-once" in r["url"]) == 1:
+                    meta_err = urllib.request.Request(
+                        f"{base_url}/api/bridge/meta",
+                        data=json.dumps({"id": t_id, "error": "Transient VPN reset"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    urllib.request.urlopen(meta_err, timeout=5).read()
+                    continue
 
-            if "notfound" in task["url"]:
+                if "notfound" in task["url"]:
+                    meta_req = urllib.request.Request(
+                        f"{base_url}/api/bridge/meta",
+                        data=json.dumps(
+                            {"id": t_id, "status": 404, "url": task["url"], "headers": {}}
+                        ).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    urllib.request.urlopen(meta_req, timeout=5).read()
+                    eof_req = urllib.request.Request(
+                        f"{base_url}/api/bridge/chunk?id={t_id}&eof=1",
+                        data=b"missing",
+                        method="POST",
+                    )
+                    try:
+                        urllib.request.urlopen(eof_req, timeout=5).read()
+                    except OSError:
+                        pass
+                    continue
+
+                part1 = b"CHUNK_ONE_" * 500
+                part2 = b"CHUNK_TWO_" * 500
+                total_len = len(part1) + len(part2)
+
                 meta_req = urllib.request.Request(
                     f"{base_url}/api/bridge/meta",
                     data=json.dumps(
-                        {"id": t_id, "status": 404, "url": task["url"], "headers": {}}
+                        {
+                            "id": t_id,
+                            "status": 206,
+                            "url": task["url"],
+                            "headers": {
+                                "Content-Type": "video/mp4",
+                                "Content-Length": str(total_len),
+                            },
+                        }
                     ).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
                 urllib.request.urlopen(meta_req, timeout=5).read()
-                eof_req = urllib.request.Request(
-                    f"{base_url}/api/bridge/chunk?id={t_id}&eof=1",
-                    data=b"missing",
+
+                c1_req = urllib.request.Request(
+                    f"{base_url}/api/bridge/chunk?id={t_id}&eof=0",
+                    data=part1,
+                    headers={"Content-Type": "application/octet-stream"},
                     method="POST",
                 )
-                try:
-                    urllib.request.urlopen(eof_req, timeout=5).read()
-                except OSError:
-                    pass
-                continue
+                urllib.request.urlopen(c1_req, timeout=5).read()
 
-            # Stream 206 Partial Content video chunks back over localhost
-            part1 = b"CHUNK_ONE_" * 500
-            part2 = b"CHUNK_TWO_" * 500
-            total_len = len(part1) + len(part2)
-
-            meta_req = urllib.request.Request(
-                f"{base_url}/api/bridge/meta",
-                data=json.dumps(
-                    {
-                        "id": t_id,
-                        "status": 206,
-                        "url": task["url"],
-                        "headers": {
-                            "Content-Type": "video/mp4",
-                            "Content-Length": str(total_len),
-                        },
-                    }
-                ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            urllib.request.urlopen(meta_req, timeout=5).read()
-
-            c1_req = urllib.request.Request(
-                f"{base_url}/api/bridge/chunk?id={t_id}&eof=0",
-                data=part1,
-                headers={"Content-Type": "application/octet-stream"},
-                method="POST",
-            )
-            urllib.request.urlopen(c1_req, timeout=5).read()
-
-            c2_req = urllib.request.Request(
-                f"{base_url}/api/bridge/chunk?id={t_id}&eof=1",
-                data=part2,
-                headers={"Content-Type": "application/octet-stream"},
-                method="POST",
-            )
-            urllib.request.urlopen(c2_req, timeout=5).read()
+                c2_req = urllib.request.Request(
+                    f"{base_url}/api/bridge/chunk?id={t_id}&eof=1",
+                    data=part2,
+                    headers={"Content-Type": "application/octet-stream"},
+                    method="POST",
+                )
+                urllib.request.urlopen(c2_req, timeout=5).read()
 
     ext_thread = threading.Thread(target=simulated_firefox_extension, daemon=True)
     ext_thread.start()
@@ -164,12 +170,17 @@ def test_end_to_end_firefox_extension_bridge_streaming() -> None:
             body = resp.read()
             assert body == (b"CHUNK_ONE_" * 500) + (b"CHUNK_TWO_" * 500)
 
+            # Verify transient VPN error is automatically retried transparently
+            retry_resp = ydl.urlopen(Request("https://www.youtube.com/youtubei/v1/next?flaky-once=1"))
+            assert retry_resp.status == 206
+            assert len(retry_resp.read()) == 10000
+
             # Verify HTTP 404 raises yt-dlp HTTPError properly
             with pytest.raises(HTTPError) as exc_info:
                 ydl.urlopen(Request("https://www.youtube.com/notfound"))
             assert exc_info.value.status == 404
 
-        assert len(received_tasks) == 2
+        assert len(received_tasks) == 4
         assert received_tasks[0]["headers"].get("Range") == "bytes=0-9999"
     finally:
         stop_ext.set()

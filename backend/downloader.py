@@ -468,7 +468,12 @@ def _apply_network_opts(
     ydl_opts["remote_components"] = ["ejs:github"]
     # Ensure HLS and progressive/DASH downloads go through yt-dlp's Python RequestHandler (Firefox Bridge!)
     ydl_opts["hls_prefer_native"] = True
-    ydl_opts["http_chunk_size"] = 4 * 1024 * 1024
+    ydl_opts["http_chunk_size"] = 2 * 1024 * 1024
+    ydl_opts["socket_timeout"] = 55
+    ydl_opts["retries"] = 5
+    ydl_opts["fragment_retries"] = 5
+    ydl_opts["extractor_retries"] = 3
+    ydl_opts["file_access_retries"] = 3
 
     if not use_firefox_vpn and proxy_url and proxy_url.strip():
         ydl_opts["proxy"] = proxy_url.strip()

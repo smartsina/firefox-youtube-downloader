@@ -79,7 +79,7 @@ class BridgeStream(io.RawIOBase):
         super().__init__()
         self._task = task
         self._coordinator = coordinator
-        self._timeout = max(15.0, timeout)
+        self._timeout = max(30.0, timeout)
         self._leftover = bytearray()
         self._eof = False
 
@@ -98,8 +98,7 @@ class BridgeStream(io.RawIOBase):
             try:
                 item = self._task.chunk_queue.get(timeout=self._timeout)
             except queue.Empty as exc:
-                self._task.aborted = True
-                self._coordinator.finish_task(self._task.task_id)
+                self._coordinator.mark_task_aborted(self._task.task_id)
                 raise TransportError(cause="Timeout waiting for data chunk from Firefox extension") from exc
 
             if item is None:
@@ -120,20 +119,22 @@ class BridgeStream(io.RawIOBase):
     def close(self) -> None:
         if not self.closed:
             if not self._eof:
-                self._task.aborted = True
-            self._coordinator.finish_task(self._task.task_id)
+                self._coordinator.mark_task_aborted(self._task.task_id)
+            else:
+                self._coordinator.finish_task(self._task.task_id)
         super().close()
 
 
 class BridgeCoordinator:
-    """Coordinates long-polling request dispatch and chunked streaming with Firefox."""
+    """Coordinates batch long-polling, out-of-band abort signaling, and chunked streaming."""
 
-    CONNECTION_TTL_SEC = 35.0
+    CONNECTION_TTL_SEC = 40.0
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
         self._pending: collections.deque[BridgeTask] = collections.deque()
         self._active: dict[str, BridgeTask] = {}
+        self._recent_aborted: collections.deque[str] = collections.deque(maxlen=64)
         self._last_poll_monotonic: float = 0.0
         self._extension_version: str = ""
         self._user_agent: str = ""
@@ -212,16 +213,19 @@ class BridgeCoordinator:
             self._pending.append(task)
             self._active[task.task_id] = task
             self._total_requests_proxied += 1
-            self._cond.notify()
+            self._cond.notify_all()
         return task
 
-    def poll_next_task(
+    def poll_tasks(
         self,
-        wait_seconds: float = 18.0,
+        wait_seconds: float = 8.0,
+        max_tasks: int = 4,
         version: str = "",
         user_agent: str = "",
-    ) -> dict[str, Any] | None:
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Wait for up to `max_tasks` pending tasks and return `(tasks, aborted_ids)`."""
         deadline = time.monotonic() + wait_seconds
+        max_tasks = max(1, min(int(max_tasks), 8))
         with self._cond:
             self._last_poll_monotonic = time.monotonic()
             if version:
@@ -229,21 +233,46 @@ class BridgeCoordinator:
             if user_agent:
                 self._user_agent = user_agent
 
-            while not self._pending:
+            while not self._pending and not self._recent_aborted:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return None
+                    break
                 self._cond.wait(timeout=remaining)
                 self._last_poll_monotonic = time.monotonic()
 
-            task = self._pending.popleft()
-            return {
-                "id": task.task_id,
-                "url": task.url,
-                "method": task.method,
-                "headers": task.headers,
-                "body_b64": task.body_b64,
-            }
+            batch: list[dict[str, Any]] = []
+            while self._pending and len(batch) < max_tasks:
+                t = self._pending.popleft()
+                if t.aborted:
+                    continue
+                batch.append(
+                    {
+                        "id": t.task_id,
+                        "url": t.url,
+                        "method": t.method,
+                        "headers": t.headers,
+                        "body_b64": t.body_b64,
+                    }
+                )
+
+            aborted_ids = list(self._recent_aborted)
+            self._recent_aborted.clear()
+            return batch, aborted_ids
+
+    def poll_next_task(
+        self,
+        wait_seconds: float = 8.0,
+        version: str = "",
+        user_agent: str = "",
+    ) -> dict[str, Any] | None:
+        """Backwards-compatible single-task poll helper."""
+        batch, _ = self.poll_tasks(
+            wait_seconds=wait_seconds,
+            max_tasks=1,
+            version=version,
+            user_agent=user_agent,
+        )
+        return batch[0] if batch else None
 
     def submit_meta(
         self,
@@ -256,7 +285,7 @@ class BridgeCoordinator:
         with self._cond:
             self._last_poll_monotonic = time.monotonic()
             task = self._active.get(task_id)
-            if not task:
+            if not task or task.aborted:
                 return False
             if error:
                 task.error = error
@@ -281,6 +310,14 @@ class BridgeCoordinator:
                 task.chunk_queue.put(None)
             return {"ok": True, "abort": task.aborted}
 
+    def mark_task_aborted(self, task_id: str) -> None:
+        with self._cond:
+            task = self._active.pop(task_id, None)
+            if task:
+                task.aborted = True
+            self._recent_aborted.append(task_id)
+            self._cond.notify_all()
+
     def finish_task(self, task_id: str) -> None:
         with self._cond:
             self._active.pop(task_id, None)
@@ -288,11 +325,12 @@ class BridgeCoordinator:
     def abort_all_active(self) -> None:
         with self._cond:
             self._pending.clear()
-            for task in list(self._active.values()):
+            for tid, task in list(self._active.items()):
                 task.aborted = True
                 task.error = "Cancelled by user"
                 task.meta_event.set()
                 task.chunk_queue.put(RuntimeError("Cancelled by user"))
+                self._recent_aborted.append(tid)
             self._active.clear()
             self._cond.notify_all()
 
@@ -345,14 +383,12 @@ class FirefoxBridgeRH(RequestHandler):
             )
 
         raw_headers = self._get_headers(request)
-        # Firefox fetch() handles compression & decompression natively
         clean_headers = {
             k: v
             for k, v in raw_headers.items()
             if k.lower() not in {"accept-encoding", "host", "connection", "content-length"}
         }
 
-        # Attach cookies from yt-dlp's cookiejar if not already set on request
         has_cookie_hdr = any(k.lower() == "cookie" for k in clean_headers)
         if not has_cookie_hdr:
             cookiejar = self._get_cookiejar(request)
@@ -362,34 +398,48 @@ class FirefoxBridgeRH(RequestHandler):
 
         body_bytes = _extract_request_body(request.data)
         method = request.method or ("POST" if body_bytes is not None else "GET")
-        timeout = max(25.0, self._calculate_timeout(request))
+        # Allow generous timeout (55s) for large YouTube JSON/player requests over browser VPNs
+        timeout = max(55.0, self._calculate_timeout(request))
 
-        task = GLOBAL_BRIDGE.enqueue_request(
-            url=request.url,
-            method=method,
-            headers=clean_headers,
-            body=body_bytes,
-        )
+        last_err: str = ""
+        for attempt in range(2):
+            task = GLOBAL_BRIDGE.enqueue_request(
+                url=request.url,
+                method=method,
+                headers=clean_headers,
+                body=body_bytes,
+            )
 
-        if not task.meta_event.wait(timeout=timeout):
-            task.aborted = True
-            GLOBAL_BRIDGE.finish_task(task.task_id)
-            raise TransportError(cause=f"Firefox bridge timed out waiting for response: {request.url}")
+            if not task.meta_event.wait(timeout=timeout):
+                GLOBAL_BRIDGE.mark_task_aborted(task.task_id)
+                last_err = f"Firefox bridge timed out waiting for response: {request.url}"
+                if attempt == 0 and GLOBAL_BRIDGE.is_connected():
+                    continue
+                raise TransportError(cause=last_err)
 
-        if task.error:
-            GLOBAL_BRIDGE.finish_task(task.task_id)
-            raise TransportError(cause=task.error)
+            if task.error:
+                GLOBAL_BRIDGE.finish_task(task.task_id)
+                last_err = task.error
+                if (
+                    attempt == 0
+                    and "cancelled" not in last_err.lower()
+                    and GLOBAL_BRIDGE.is_connected()
+                ):
+                    continue
+                raise TransportError(cause=last_err)
 
-        stream = io.BufferedReader(BridgeStream(task, GLOBAL_BRIDGE, timeout=timeout))
-        resp = Response(
-            fp=stream,
-            url=task.final_url or request.url,
-            headers=task.resp_headers,
-            status=task.status,
-        )
-        if task.status >= 400:
-            raise HTTPError(resp, redirect_loop=False)
-        return resp
+            stream = io.BufferedReader(BridgeStream(task, GLOBAL_BRIDGE, timeout=timeout))
+            resp = Response(
+                fp=stream,
+                url=task.final_url or request.url,
+                headers=task.resp_headers,
+                status=task.status,
+            )
+            if task.status >= 400:
+                raise HTTPError(resp, redirect_loop=False)
+            return resp
+
+        raise TransportError(cause=last_err or f"Bridge request failed: {request.url}")
 
 
 @register_preference(FirefoxBridgeRH)

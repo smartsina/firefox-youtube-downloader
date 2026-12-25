@@ -3,8 +3,8 @@ set -e
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 cd "$(dirname "$0")"
 
-# Stop any previous instance of this project on port 8787
-pids=$(lsof -ti tcp:8787 2>/dev/null || true)
+# Stop any previous instance of this project on ports 8787 and 8788
+pids=$(lsof -ti tcp:8787 -ti tcp:8788 2>/dev/null || true)
 if [ -n "$pids" ]; then
   kill $pids 2>/dev/null || true
   sleep 0.4

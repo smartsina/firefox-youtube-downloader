@@ -279,6 +279,9 @@
           <span>عبور ترافیک از نت / VPN فایرفاکس</span>
         </label>
       </div>
+      <div id="bridgeReloadWarn" class="cookie-banner warn hidden" style="margin-top:10px;">
+        ⚠️ نسخه قدیمی اکستنشن (1.0.0) هنوز در فایرفاکس باز است — در تب <code class="inline">about:debugging</code> روی دکمه <strong>Reload</strong> جلوی اکستنشن کلیک کنید تا نسخه جدید (1.1.0) بدون قفل‌شدن اتصالات فعال شود.
+      </div>
       <div id="bridgeGuide" class="mode-hints" style="margin-top:10px;">
         <strong>نحوه اتصال یک‌بار مصرف اکستنشن در فایرفاکس:</strong>
         <div>۱. در مرورگر Firefox آدرس <code class="inline">about:debugging#/runtime/this-firefox</code> را باز کنید.</div>
@@ -466,13 +469,20 @@
       const connBadge = document.getElementById("bridgeConnBadge");
       const loginBadge = document.getElementById("bridgeLoginBadge");
       const guide = document.getElementById("bridgeGuide");
+      const reloadWarn = document.getElementById("bridgeReloadWarn");
 
       if (b && b.connected) {
         card.classList.add("connected");
+        const verTxt = b.extension_version ? ` (v${b.extension_version})` : "";
         const traffic = b.total_bytes_proxied > 0 ? ` • ترافیک عبوری: ${formatBytesJs(b.total_bytes_proxied)}` : "";
-        connBadge.textContent = `🟢 متصل به فایرفاکس${traffic}`;
+        connBadge.textContent = `🟢 متصل به فایرفاکس${verTxt}${traffic}`;
         connBadge.className = "badge ok";
         guide.classList.add("hidden");
+        if (b.extension_version === "1.0.0") {
+          reloadWarn.classList.remove("hidden");
+        } else {
+          reloadWarn.classList.add("hidden");
+        }
 
         loginBadge.classList.remove("hidden");
         if (b.has_youtube_login) {
@@ -487,6 +497,7 @@
         connBadge.textContent = "🟠 اکستنشن فایرفاکس متصل نیست";
         connBadge.className = "badge warn";
         loginBadge.classList.add("hidden");
+        reloadWarn.classList.add("hidden");
         guide.classList.remove("hidden");
       }
 
