@@ -316,4 +316,90 @@ def test_settings_and_extension_packager(tmp_path: Path) -> None:
     assert zip_p.is_file() and xpi_p.is_file()
     with zipfile.ZipFile(xpi_p, "r") as zf:
         names = set(zf.namelist())
-        assert {"manifest.json", "background.js", "popup.html", "popup.js", "content.js"}.issubset(names)
+        assert {
+            "manifest.json",
+            "background.js",
+            "relay.js",
+            "page_runner.js",
+            "popup.html",
+            "popup.js",
+            "content.js",
+        }.issubset(names)
+
+
+def test_pause_and_resume_mid_download(tmp_path: Path) -> None:
+    mgr = DownloadManager()
+    attempt_count = 0
+    started_first_chunk = threading.Event()
+
+    class PausableFakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+            assert opts.get("continuedl") is True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=True):
+            nonlocal attempt_count
+            attempt_count += 1
+            hooks = self.opts.get("progress_hooks") or []
+            if attempt_count == 1:
+                for h in hooks:
+                    h(
+                        {
+                            "status": "downloading",
+                            "filename": "part.mp4",
+                            "downloaded_bytes": 500_000,
+                            "total_bytes": 1_000_000,
+                        }
+                    )
+                started_first_chunk.set()
+                # Wait briefly for test thread to trigger pause(), then invoke hook again
+                for _ in range(40):
+                    threading.Event().wait(0.02)
+                    for h in hooks:
+                        h(
+                            {
+                                "status": "downloading",
+                                "filename": "part.mp4",
+                                "downloaded_bytes": 520_000,
+                                "total_bytes": 1_000_000,
+                            }
+                        )
+
+            target = Path(self.opts["outtmpl"].replace("%(ext)s", "mp4"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x" * 1024)
+            return {"requested_downloads": [{"filepath": str(target)}]}
+
+    with patch.object(downloader.yt_dlp, "YoutubeDL", PausableFakeYDL):
+        mgr.start_job(
+            items=[{"index": 1, "title": "Lecture 1", "url": "https://youtube.com/watch?v=1"}],
+            quality_key="480",
+            output_dir=str(tmp_path),
+            playlist_title="Course",
+            cookie_source="none",
+            use_firefox_vpn=False,
+        )
+        assert started_first_chunk.wait(timeout=3)
+        assert mgr.pause() is True
+        threading.Event().wait(0.06)
+
+        paused_state = mgr.get_state()
+        assert paused_state["status"] == "paused"
+        assert paused_state["items"][0]["status"] == "paused"
+        assert paused_state["errors"] == []
+
+        assert mgr.resume() is True
+        assert mgr._worker is not None
+        mgr._worker.join(timeout=5)
+
+    final_state = mgr.get_state()
+    assert final_state["status"] == "completed"
+    assert final_state["errors"] == []
+    assert attempt_count == 2
+    assert len(final_state["completed_files"]) == 1

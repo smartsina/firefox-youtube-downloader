@@ -200,6 +200,7 @@
       transition: width 0.25s ease;
     }
     .progress-bar.item-downloading { background: var(--blue); }
+    .progress-bar.item-paused { background: var(--amber); }
     .progress-bar.item-merging { background: var(--amber); }
     .progress-bar.item-completed { background: var(--green); }
     .progress-bar.item-error { background: var(--accent); }
@@ -280,7 +281,7 @@
         </label>
       </div>
       <div id="bridgeReloadWarn" class="cookie-banner warn hidden" style="margin-top:10px;">
-        ⚠️ نسخه قدیمی اکستنشن (1.0.0) هنوز در فایرفاکس باز است — در تب <code class="inline">about:debugging</code> روی دکمه <strong>Reload</strong> جلوی اکستنشن کلیک کنید تا نسخه جدید (1.1.0) بدون قفل‌شدن اتصالات فعال شود.
+        ⚠️ نسخه قدیمی اکستنشن در فایرفاکس فعال است — حتماً در تب <code class="inline">about:debugging</code> روی دکمه <strong>Reload</strong> جلوی اکستنشن کلیک کنید تا نسخه جدید (<strong>1.2.0</strong> با تب رله VPN فایرفاکس) فعال شود.
       </div>
       <div id="bridgeGuide" class="mode-hints" style="margin-top:10px;">
         <strong>نحوه اتصال یک‌بار مصرف اکستنشن در فایرفاکس:</strong>
@@ -407,11 +408,14 @@
     <div id="progressCard" class="card hidden">
       <div class="overall-box">
         <div class="row" style="justify-content: space-between;">
-          <div>
+        <div>
             <strong style="font-size:1.02rem;">📦 وضعیت کل دانلود</strong>
             <span id="overallCountBadge" class="badge info" style="margin-right:8px;">0 از 0</span>
           </div>
-          <button id="cancelBtn" class="btn-danger" onclick="cancelDownload()" style="padding:8px 14px;">توقف همه</button>
+          <div class="row">
+            <button id="pauseResumeBtn" class="btn-secondary" onclick="togglePauseResume()" style="padding:8px 14px;">⏸ مکث</button>
+            <button id="cancelBtn" class="btn-danger" onclick="cancelDownload()" style="padding:8px 14px;">⏹ توقف همه</button>
+          </div>
         </div>
         <div class="muted" id="overallPhase" style="margin-top:6px;"></div>
         <div class="progress-bar-wrap">
@@ -478,7 +482,7 @@
         connBadge.textContent = `🟢 متصل به فایرفاکس${verTxt}${traffic}`;
         connBadge.className = "badge ok";
         guide.classList.add("hidden");
-        if (b.extension_version === "1.0.0") {
+        if (b.extension_version && b.extension_version !== "1.2.0") {
           reloadWarn.classList.remove("hidden");
         } else {
           reloadWarn.classList.add("hidden");
@@ -1002,6 +1006,7 @@
     function statusBadgeInfo(item) {
       switch (item.status) {
         case "downloading": return { cls: "badge info", text: `در حال دانلود • ${item.percent || 0}%` };
+        case "paused": return { cls: "badge warn", text: `⏸ مکث شده • ${item.percent || 0}%` };
         case "merging": return { cls: "badge warn", text: "در حال ادغام صدا و تصویر..." };
         case "completed": return { cls: "badge ok", text: "تکمیل شد ✅ (100%)" };
         case "error": return { cls: "badge err", text: "خطا ⚠️" };
@@ -1025,7 +1030,20 @@
       document.getElementById("overallStats").textContent =
         `پیشرفت کل: ${s.overall_percent || 0}%  •  دانلود شده: ${dlPart}${totPart}`;
       document.getElementById("overallSpeed").textContent = s.speed_text ? `سرعت فعلی: ${s.speed_text}` : "";
-      document.getElementById("cancelBtn").disabled = s.status !== "running";
+      const isActive = s.status === "running" || s.status === "paused";
+      document.getElementById("cancelBtn").disabled = !isActive;
+
+      const prBtn = document.getElementById("pauseResumeBtn");
+      prBtn.disabled = !isActive;
+      if (s.status === "paused") {
+        prBtn.textContent = "▶ ادامه دانلود";
+        prBtn.className = "btn-green";
+        prBtn.dataset.mode = "resume";
+      } else {
+        prBtn.textContent = "⏸ مکث";
+        prBtn.className = "btn-secondary";
+        prBtn.dataset.mode = "pause";
+      }
 
       const listEl = document.getElementById("itemsProgressList");
       listEl.innerHTML = (s.items || []).map(it => {
@@ -1057,13 +1075,24 @@
         `;
       }).join("");
 
-      if (s.status !== "running" && pollTimer) {
+      if (s.status !== "running" && s.status !== "paused" && pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
       }
     }
 
-    async function cancelDownload() { await api("/api/cancel", {}); }
+    async function togglePauseResume() {
+      const prBtn = document.getElementById("pauseResumeBtn");
+      if (prBtn.dataset.mode === "resume") {
+        await api("/api/resume", {});
+        startPolling();
+      } else {
+        await api("/api/pause", {});
+        await refreshStatus();
+      }
+    }
+
+    async function cancelDownload() { await api("/api/cancel", {}); await refreshStatus(); }
     async function pickFolder() {
       const current = document.getElementById("outputDir").value.trim();
       const res = await api("/api/pick-folder", { initial_dir: current });

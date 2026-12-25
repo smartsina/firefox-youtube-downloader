@@ -302,6 +302,16 @@ class BridgeAppHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True})
                 return
 
+            if route == "/api/pause":
+                paused = self.manager.pause()
+                self._send_json({"paused": paused})
+                return
+
+            if route == "/api/resume":
+                resumed = self.manager.resume()
+                self._send_json({"resumed": resumed})
+                return
+
             if route == "/api/cancel":
                 cancelled = self.manager.cancel()
                 self._send_json({"cancelled": cancelled})

@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Firefox YouTube VPN Bridge & Downloader",
-  "version": "1.1.0",
-  "description": "پل ارتباطی دانلودر یوتیوب برای عبور ۱۰۰٪ ترافیک و دانلودها از اینترنت/VPN فایرفاکس و همگام‌سازی خودکار کوکی یوتیوب",
+  "version": "1.2.0",
+  "description": "پل ارتباطی دانلودر یوتیوب برای عبور ۱۰۰٪ ترافیک و دانلودها از اینترنت/VPN داخل فایرفاکس از طریق تب رله یوتیوب",
   "icons": {
     "48": "icons/icon.svg",
     "96": "icons/icon.svg"
@@ -26,10 +26,19 @@
   },
   "content_scripts": [
     {
+      "matches": ["*://www.youtube.com/robots.txt*"],
+      "js": ["relay.js"],
+      "run_at": "document_end"
+    },
+    {
       "matches": ["*://*.youtube.com/*"],
+      "exclude_matches": ["*://www.youtube.com/robots.txt*"],
       "js": ["content.js"],
       "run_at": "document_idle"
     }
+  ],
+  "web_accessible_resources": [
+    "page_runner.js"
   ],
   "browser_specific_settings": {
     "gecko": {

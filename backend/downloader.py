@@ -35,6 +35,10 @@ class DownloadCancelled(Exception):
     """Raised when the user cancels an active inspection or download job."""
 
 
+class DownloadPaused(Exception):
+    """Raised when the user pauses an active download job (preserving .part files)."""
+
+
 @dataclass(frozen=True)
 class ParsedYouTubeURL:
     """Classified YouTube link extracted from text."""
@@ -1165,11 +1169,13 @@ class DownloadState:
 
 
 class DownloadManager:
-    """Manages background single-video and sequential playlist downloads with dual progress."""
+    """Manages background single-video and sequential playlist downloads with pause/resume."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._cancel_event = threading.Event()
+        self._pause_event = threading.Event()
+        self._wake_event = threading.Event()
         self._worker: threading.Thread | None = None
         self._state = DownloadState(output_dir=str(default_download_dir()))
 
@@ -1179,15 +1185,51 @@ class DownloadManager:
 
     def is_running(self) -> bool:
         with self._lock:
-            return self._state.status == "running"
+            return self._state.status in {"running", "paused"}
+
+    def pause(self) -> bool:
+        """Pause the active download while preserving partial `.part` files for byte-exact resume."""
+        with self._lock:
+            if self._state.status != "running":
+                return False
+            self._pause_event.set()
+            self._wake_event.clear()
+            self._state.status = "paused"
+            self._state.phase = "⏸ دانلود موقتاً متوقف شد (برای ادامه از همین نقطه، «ادامه دانلود» را بزنید)"
+            self._state.speed_text = ""
+            for it in self._state.items:
+                if it.status in {"downloading", "merging"}:
+                    it.status = "paused"
+                    it.phase = "⏸ مکث شده"
+                    it.speed_text = ""
+                    it.eta_text = ""
+        GLOBAL_BRIDGE.abort_all_active()
+        return True
+
+    def resume(self) -> bool:
+        """Resume a paused download from where `.part` files left off."""
+        with self._lock:
+            if self._state.status != "paused":
+                return False
+            self._pause_event.clear()
+            self._state.status = "running"
+            self._state.phase = "▶ در حال ادامه دانلود از محل توقف..."
+            for it in self._state.items:
+                if it.status == "paused":
+                    it.status = "downloading"
+                    it.phase = "▶ در حال ادامه..."
+        self._wake_event.set()
+        return True
 
     def cancel(self) -> bool:
-        if not self.is_running():
-            return False
-        self._cancel_event.set()
-        GLOBAL_BRIDGE.abort_all_active()
         with self._lock:
+            if self._state.status not in {"running", "paused"}:
+                return False
+            self._cancel_event.set()
+            self._pause_event.clear()
             self._state.phase = "در حال توقف..."
+        self._wake_event.set()
+        GLOBAL_BRIDGE.abort_all_active()
         return True
 
     def _recompute_overall_locked(self) -> None:
@@ -1269,6 +1311,8 @@ class DownloadManager:
             )
 
         self._cancel_event.clear()
+        self._pause_event.clear()
+        self._wake_event.clear()
         with self._lock:
             self._state = DownloadState(
                 status="running",
@@ -1318,72 +1362,125 @@ class DownloadManager:
                 if self._cancel_event.is_set():
                     break
 
-                with self._lock:
-                    item = self._state.items[pos]
-                    item.status = "downloading"
-                    item.phase = "در حال اتصال از طریق فایرفاکس..." if use_firefox_vpn else "در حال اتصال..."
-                    self._state.current_index = pos + 1
-                    self._state.phase = f"در حال دانلود ({pos + 1} از {total}): {item.title}"
-                    url = item.url
-                    idx_num = item.index
-                    title = item.title
-                    expected_bytes = item.total_bytes
+                stream_downloaded: dict[str, int] = {}
+                stream_totals: dict[str, int] = {}
 
-                try:
-                    saved_path = self._download_single(
-                        pos=pos,
-                        url=url,
-                        quality_key=quality_key,
-                        target_dir=target_dir,
-                        ffmpeg_path=ffmpeg_path,
-                        prefix=f"{int(idx_num):02d} - " if is_playlist else "",
-                        initial_expected_bytes=expected_bytes,
-                        netscape_cookie_text=cookie_text,
-                        proxy_url=proxy_url,
-                        custom_name=custom_name,
-                        use_firefox_vpn=use_firefox_vpn,
-                    )
-                    final_size = saved_path.stat().st_size if saved_path.exists() else expected_bytes
+                while True:
+                    if self._cancel_event.is_set():
+                        break
+
+                    if self._pause_event.is_set():
+                        with self._lock:
+                            it = self._state.items[pos]
+                            if it.status != "completed":
+                                it.status = "paused"
+                                it.phase = "⏸ مکث شده"
+                                it.speed_text = ""
+                                it.eta_text = ""
+                            self._state.status = "paused"
+                            self._state.speed_text = ""
+                        while self._pause_event.is_set() and not self._cancel_event.is_set():
+                            self._wake_event.wait(timeout=0.4)
+                        if self._cancel_event.is_set():
+                            break
+                        diag = prepare_cookie_payload(cookie_source)
+                        cookie_text = diag.netscape_text
+
                     with self._lock:
-                        it = self._state.items[pos]
-                        it.status = "completed"
-                        it.phase = "تکمیل شد"
-                        it.percent = 100.0
-                        if final_size > 0:
-                            it.downloaded_bytes = final_size
-                            it.total_bytes = final_size
-                            it.downloaded_text = format_bytes(final_size)
-                            it.total_text = format_bytes(final_size)
-                        it.speed_text = ""
-                        it.eta_text = ""
-                        it.filename = saved_path.name
-                        self._state.completed_files.append(saved_path.name)
-                        self._state.speed_text = ""
-                        self._recompute_overall_locked()
-                except DownloadCancelled:
-                    with self._lock:
-                        it = self._state.items[pos]
-                        it.status = "cancelled"
-                        it.phase = "متوقف شد"
-                        it.speed_text = ""
-                        it.eta_text = ""
-                        self._state.speed_text = ""
-                        self._recompute_overall_locked()
+                        item = self._state.items[pos]
+                        item.status = "downloading"
+                        item.phase = (
+                            "در حال اتصال از طریق فایرفاکس..."
+                            if use_firefox_vpn
+                            else "در حال اتصال..."
+                        )
+                        self._state.status = "running"
+                        self._state.current_index = pos + 1
+                        self._state.phase = f"در حال دانلود ({pos + 1} از {total}): {item.title}"
+                        url = item.url
+                        idx_num = item.index
+                        title = item.title
+                        expected_bytes = item.total_bytes
+
+                    try:
+                        saved_path = self._download_single(
+                            pos=pos,
+                            url=url,
+                            quality_key=quality_key,
+                            target_dir=target_dir,
+                            ffmpeg_path=ffmpeg_path,
+                            prefix=f"{int(idx_num):02d} - " if is_playlist else "",
+                            initial_expected_bytes=expected_bytes,
+                            netscape_cookie_text=cookie_text,
+                            proxy_url=proxy_url,
+                            custom_name=custom_name,
+                            use_firefox_vpn=use_firefox_vpn,
+                            stream_downloaded=stream_downloaded,
+                            stream_totals=stream_totals,
+                        )
+                        final_size = (
+                            saved_path.stat().st_size if saved_path.exists() else expected_bytes
+                        )
+                        with self._lock:
+                            it = self._state.items[pos]
+                            it.status = "completed"
+                            it.phase = "تکمیل شد"
+                            it.percent = 100.0
+                            if final_size > 0:
+                                it.downloaded_bytes = final_size
+                                it.total_bytes = final_size
+                                it.downloaded_text = format_bytes(final_size)
+                                it.total_text = format_bytes(final_size)
+                            it.speed_text = ""
+                            it.eta_text = ""
+                            it.filename = saved_path.name
+                            self._state.completed_files.append(saved_path.name)
+                            self._state.speed_text = ""
+                            self._recompute_overall_locked()
+                        break
+                    except DownloadPaused:
+                        continue
+                    except DownloadCancelled:
+                        with self._lock:
+                            it = self._state.items[pos]
+                            it.status = "cancelled"
+                            it.phase = "متوقف شد"
+                            it.speed_text = ""
+                            it.eta_text = ""
+                            self._state.speed_text = ""
+                            self._recompute_overall_locked()
+                        break
+                    except Exception as exc:
+                        # If pause was triggered mid-chunk, treat aborted transport as a clean pause!
+                        if self._pause_event.is_set() and not self._cancel_event.is_set():
+                            continue
+                        if self._cancel_event.is_set():
+                            with self._lock:
+                                it = self._state.items[pos]
+                                it.status = "cancelled"
+                                it.phase = "متوقف شد"
+                                it.speed_text = ""
+                                it.eta_text = ""
+                                self._state.speed_text = ""
+                                self._recompute_overall_locked()
+                            break
+                        clean_err = _clean_error(exc)
+                        if _is_signin_bot_error(clean_err):
+                            clean_err = _explain_signin_error(diag, use_firefox_vpn)
+                        with self._lock:
+                            it = self._state.items[pos]
+                            it.status = "error"
+                            it.phase = "خطا در دانلود"
+                            it.error = clean_err
+                            it.speed_text = ""
+                            it.eta_text = ""
+                            self._state.errors.append(f"#{idx_num} {title}: {clean_err}")
+                            self._state.speed_text = ""
+                            self._recompute_overall_locked()
+                        break
+
+                if self._cancel_event.is_set():
                     break
-                except Exception as exc:
-                    clean_err = _clean_error(exc)
-                    if _is_signin_bot_error(clean_err):
-                        clean_err = _explain_signin_error(diag, use_firefox_vpn)
-                    with self._lock:
-                        it = self._state.items[pos]
-                        it.status = "error"
-                        it.phase = "خطا در دانلود"
-                        it.error = clean_err
-                        it.speed_text = ""
-                        it.eta_text = ""
-                        self._state.errors.append(f"#{idx_num} {title}: {clean_err}")
-                        self._state.speed_text = ""
-                        self._recompute_overall_locked()
 
             with self._lock:
                 if self._cancel_event.is_set():
@@ -1420,6 +1517,8 @@ class DownloadManager:
         proxy_url: str | None = None,
         custom_name: str | None = None,
         use_firefox_vpn: bool = True,
+        stream_downloaded: dict[str, int] | None = None,
+        stream_totals: dict[str, int] | None = None,
     ) -> Path:
         if custom_name:
             base_name = f"{prefix}{custom_name}" if prefix else custom_name
@@ -1431,12 +1530,16 @@ class DownloadManager:
         else:
             outtmpl = str(target_dir / f"%(title).100s [{quality_key}p].%(ext)s")
 
-        stream_downloaded: dict[str, int] = {}
-        stream_totals: dict[str, int] = {}
+        if stream_downloaded is None:
+            stream_downloaded = {}
+        if stream_totals is None:
+            stream_totals = {}
 
         def progress_hook(d: dict[str, Any]) -> None:
             if self._cancel_event.is_set():
                 raise DownloadCancelled()
+            if self._pause_event.is_set():
+                raise DownloadPaused()
             status = d.get("status")
             s_key = str(d.get("filename") or d.get("tmpfilename") or "stream0")
 
@@ -1497,6 +1600,7 @@ class DownloadManager:
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
+            "continuedl": True,
             "outtmpl": outtmpl,
             "progress_hooks": [progress_hook],
             "windowsfilenames": platform.system().lower() == "windows",
