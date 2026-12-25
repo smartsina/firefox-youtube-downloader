@@ -1,0 +1,1074 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>دانلودر یوتیوب با پل VPN فایرفاکس</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-2: #273549;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #ef4444;
+      --orange: #f97316;
+      --blue: #3b82f6;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --border: #334155;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, sans-serif;
+      background: radial-gradient(circle at top, #2e1065 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 26px 16px 60px;
+    }
+    .container { max-width: 880px; margin: 0 auto; }
+    header { text-align: center; margin-bottom: 22px; }
+    header h1 { margin: 0 0 6px; font-size: 1.7rem; }
+    header p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 16px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+    }
+    .bridge-card {
+      border-color: rgba(249, 115, 22, 0.45);
+      background: linear-gradient(135deg, rgba(249, 115, 22, 0.1), var(--card));
+    }
+    .bridge-card.connected {
+      border-color: rgba(34, 197, 94, 0.5);
+      background: linear-gradient(135deg, rgba(34, 197, 94, 0.11), var(--card));
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input[type="text"] {
+      flex: 1;
+      min-width: 220px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 14px;
+      font-size: 0.95rem;
+      direction: ltr;
+      text-align: left;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--blue); }
+    button {
+      border: none;
+      border-radius: 10px;
+      padding: 11px 16px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+      color: #fff;
+      background: var(--blue);
+      transition: opacity 0.15s, transform 0.08s;
+      font-family: inherit;
+    }
+    button:hover:not(:disabled) { opacity: 0.9; }
+    button:active:not(:disabled) { transform: scale(0.98); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); }
+    .btn-secondary { background: var(--card-2); border: 1px solid var(--border); }
+    .btn-green { background: #16a34a; }
+    .btn-danger { background: #b91c1c; }
+
+    .folder-label {
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 0.79rem;
+      background: var(--card-2);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .badge.ok { color: #86efac; background: rgba(34, 197, 94, 0.16); }
+    .badge.warn { color: #fde68a; background: rgba(234, 179, 8, 0.16); }
+    .badge.info { color: #93c5fd; background: rgba(59, 130, 246, 0.16); }
+    .badge.err { color: #fca5a5; background: rgba(239, 68, 68, 0.16); }
+
+    .cookie-banner {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      line-height: 1.6;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.5);
+      color: var(--muted);
+    }
+    .cookie-banner.ok { color: #86efac; border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.1); }
+    .cookie-banner.warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1); }
+    .cookie-banner.err { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.1); }
+
+    .video-header { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 16px; }
+    .video-header img { width: 210px; border-radius: 10px; object-fit: cover; border: 1px solid var(--border); }
+    .video-meta { flex: 1; min-width: 220px; }
+    .video-meta h2 { margin: 0 0 8px; font-size: 1.12rem; line-height: 1.45; }
+    .muted { color: var(--muted); font-size: 0.88rem; }
+
+    .qualities {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+      gap: 10px;
+      margin: 12px 0 14px;
+    }
+    .q-item {
+      background: var(--card-2);
+      border: 2px solid transparent;
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      text-align: center;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .q-item:hover { border-color: #475569; }
+    .q-item.selected { border-color: var(--accent); background: rgba(239, 68, 68, 0.14); }
+    .q-item .q-title { font-weight: 700; font-size: 0.98rem; }
+    .q-item .q-size { font-size: 0.8rem; color: var(--muted); margin-top: 4px; direction: ltr; display: inline-block; }
+
+    .playlist-list {
+      max-height: 340px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+      margin-top: 12px;
+    }
+    .pl-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-bottom: 1px solid #1e293b;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+    .pl-item:hover { background: rgba(255, 255, 255, 0.02); }
+    .pl-item:last-child { border-bottom: none; }
+    .pl-idx { color: var(--muted); min-width: 28px; font-variant-numeric: tabular-nums; }
+    .pl-title { flex: 1; line-height: 1.4; }
+    .pl-size {
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 8px;
+      background: rgba(59, 130, 246, 0.14);
+      color: #93c5fd;
+      direction: ltr;
+      white-space: nowrap;
+    }
+    .pl-size.fallback { background: rgba(245, 158, 11, 0.15); color: #fcd34d; }
+    .pl-size.err { background: rgba(239, 68, 68, 0.15); color: #fca5a5; direction: rtl; }
+    .pl-dur { color: var(--muted); font-size: 0.82rem; font-variant-numeric: tabular-nums; min-width: 48px; text-align: left; direction: ltr; }
+
+    .progress-bar-wrap {
+      width: 100%;
+      height: 14px;
+      background: var(--bg);
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 10px 0;
+      border: 1px solid var(--border);
+    }
+    .progress-bar-wrap.small { height: 8px; margin: 7px 0 5px; }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--blue), var(--green));
+      transition: width 0.25s ease;
+    }
+    .progress-bar.item-downloading { background: var(--blue); }
+    .progress-bar.item-merging { background: var(--amber); }
+    .progress-bar.item-completed { background: var(--green); }
+    .progress-bar.item-error { background: var(--accent); }
+    .progress-bar.item-pending, .progress-bar.item-cancelled { background: #475569; }
+
+    .overall-box {
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 16px;
+    }
+    .items-progress-list { display: flex; flex-direction: column; gap: 10px; max-height: 380px; overflow-y: auto; }
+    .dl-item-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .dl-item-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 0.89rem; }
+    .dl-item-title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dl-item-bottom { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.79rem; color: var(--muted); flex-wrap: wrap; }
+
+    .ltr { direction: ltr; display: inline-block; }
+    .err-text {
+      color: #fca5a5;
+      font-size: 0.87rem;
+      margin-top: 10px;
+      line-height: 1.6;
+      white-space: pre-line;
+      background: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .mode-hints {
+      margin-top: 10px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.83rem;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+    .mode-hints strong { color: var(--text); }
+    .rename-box {
+      margin-top: 12px;
+      background: rgba(15, 23, 42, 0.45);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    code.inline {
+      background: rgba(15, 23, 42, 0.8);
+      padding: 2px 6px;
+      border-radius: 6px;
+      direction: ltr;
+      display: inline-block;
+      color: #fcd34d;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🦊 دانلودر یوتیوب با پل VPN فایرفاکس</h1>
+      <p>عبور ۱۰۰٪ ترافیک و دانلودها از اینترنت/VPN داخل فایرفاکس + ادغام کیفیت‌های بالا با ffmpeg</p>
+    </header>
+
+    <!-- Firefox VPN Bridge Status Card -->
+    <div id="bridgeCard" class="card bridge-card">
+      <div class="row" style="justify-content: space-between;">
+        <div class="row">
+          <strong style="font-size:1rem;">🦊 وضعیت پل اکستنشن فایرفاکس</strong>
+          <span id="bridgeConnBadge" class="badge warn">در انتظار اتصال اکستنشن...</span>
+          <span id="bridgeLoginBadge" class="badge hidden"></span>
+        </div>
+        <label class="row" style="cursor:pointer; font-size:0.88rem;">
+          <input type="checkbox" id="useFirefoxVpnCheck" checked onchange="onVpnModeToggle()" />
+          <span>عبور ترافیک از نت / VPN فایرفاکس</span>
+        </label>
+      </div>
+      <div id="bridgeGuide" class="mode-hints" style="margin-top:10px;">
+        <strong>نحوه اتصال یک‌بار مصرف اکستنشن در فایرفاکس:</strong>
+        <div>۱. در مرورگر Firefox آدرس <code class="inline">about:debugging#/runtime/this-firefox</code> را باز کنید.</div>
+        <div>۲. روی دکمه <strong>Load Temporary Add-on...</strong> کلیک کنید.</div>
+        <div>۳. فایل <code class="inline">extension/manifest.json</code> داخل پوشه همین پروژه را انتخاب کنید تا چراغ بالا سبز شود.</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="folder-label">
+        <span>مسیر ذخیره فایل‌ها</span>
+        <span id="ffmpegBadge" class="badge">در حال بررسی ffmpeg...</span>
+      </div>
+      <div class="row">
+        <input type="text" id="outputDir" onchange="persistSettings()" placeholder="مسیر پوشه دانلود..." />
+        <button class="btn-secondary" onclick="pickFolder()">انتخاب پوشه</button>
+        <button class="btn-secondary" onclick="openFolder()">باز کردن پوشه</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="folder-label"><span>لینک ویدیو یا پلی‌لیست یوتیوب</span></div>
+      <div class="row">
+        <input type="text" id="urlInput" placeholder="https://www.youtube.com/watch?v=... یا playlist?list=..." />
+        <button id="inspectFastBtn" class="btn-green" onclick="inspectUrl('auto', 'fast')">⚡ بررسی سریع</button>
+        <button id="inspectFullBtn" class="btn-primary" onclick="inspectUrl('auto', 'full')">🔍 بررسی کامل</button>
+      </div>
+      <div class="mode-hints">
+        <div>• <strong>⚡ بررسی سریع:</strong> لیست ویدیوهای پلی‌لیست را در ۲–۳ ثانیه باز می‌کند و کیفیت‌های استاندارد را برای شروع فوری دانلود نمایش می‌دهد (بدون محاسبه قبلی حجم هر ویدیو).</div>
+        <div>• <strong>🔍 بررسی کامل:</strong> تک‌تک ویدیوها را از طریق پل فایرفاکس بررسی می‌کند تا فقط کیفیت‌های واقعی موجود و حجم دقیق هر ویدیو (و مجموع حجم) را نمایش دهد.</div>
+      </div>
+
+      <div class="row" style="margin-top:12px; justify-content:space-between;">
+        <label class="muted" for="cookieSelect">منبع کوکی یوتیوب:</label>
+        <div class="row">
+          <select id="cookieSelect" onchange="onCookieChange()" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-family:inherit;">
+            <option value="extension">🦊 کوکی زنده اکستنشن فایرفاکس (پیشنهادی)</option>
+            <option value="auto">🔄 تشخیص خودکار مرورگر سیستم</option>
+            <option value="firefox">دیتابیس Firefox سیستم</option>
+            <option value="chrome">دیتابیس Chrome سیستم</option>
+            <option value="brave">دیتابیس Brave سیستم</option>
+            <option value="file">فایل cookies.txt...</option>
+            <option value="none">بدون کوکی</option>
+          </select>
+          <button id="pickCookieBtn" class="btn-secondary hidden" onclick="pickCookieFile()" style="padding:7px 12px;">انتخاب فایل</button>
+          <button class="btn-secondary" onclick="verifyCookieStatus()" style="padding:7px 12px;">تست کوکی</button>
+        </div>
+      </div>
+      <div id="cookieFileRow" class="muted hidden" style="margin-top:6px; direction:ltr; text-align:left;"></div>
+      <div id="cookieStatusBanner" class="cookie-banner hidden"></div>
+
+      <div id="directProxyRow" class="row hidden" style="margin-top:10px;">
+        <input type="text" id="proxyInput" onchange="persistSettings()" placeholder="پراکسی مستقیم در حالت بدون اکستنشن (مثلاً socks5://127.0.0.1:10808)" />
+      </div>
+
+      <div id="inspectProgressWrap" class="hidden" style="margin-top:14px;">
+        <div class="folder-label" style="margin-bottom:4px;">
+          <span id="inspectProgressText">در حال بررسی لینک...</span>
+          <span id="inspectProgressPct" class="ltr">0%</span>
+        </div>
+        <div class="progress-bar-wrap small">
+          <div id="inspectProgressBar" class="progress-bar"></div>
+        </div>
+      </div>
+
+      <div id="inspectError" class="err-text hidden"></div>
+    </div>
+
+    <div id="choiceCard" class="card hidden">
+      <p style="margin-top:0;">این لینک هم شامل ویدیو و هم شامل پلی‌لیست است. کدام را می‌خواهید بررسی کنید؟</p>
+      <div class="row">
+        <button class="btn-primary" onclick="inspectUrl('video', lastDetailLevel)">فقط همین ویدیو</button>
+        <button class="btn-green" onclick="inspectUrl('playlist', lastDetailLevel)">کل پلی‌لیست</button>
+      </div>
+    </div>
+
+    <div id="videoCard" class="card hidden">
+      <div class="video-header">
+        <img id="videoThumb" src="" alt="" class="hidden" />
+        <div class="video-meta">
+          <h2 id="videoTitle"></h2>
+          <div class="muted" id="videoSub"></div>
+        </div>
+      </div>
+      <div class="folder-label"><span>کیفیت‌های موجود برای این ویدیو:</span></div>
+      <div id="videoQualities" class="qualities"></div>
+      <div class="row" style="justify-content: flex-end;">
+        <button class="btn-green" id="downloadVideoBtn" onclick="startSingleDownload()">شروع دانلود</button>
+      </div>
+    </div>
+
+    <div id="playlistCard" class="card hidden">
+      <h2 id="plTitle" style="margin:0 0 6px; font-size:1.15rem;"></h2>
+      <div class="muted" id="plMeta"></div>
+      <div id="plWarningBanner" class="cookie-banner warn hidden"></div>
+
+      <div class="folder-label" style="margin-top:14px;">
+        <span id="plQualityHeader">کیفیت‌های موجود در این پلی‌لیست:</span>
+        <span id="plTotalSizeBadge" class="badge info">مجموع حجم انتخاب‌شده: --</span>
+      </div>
+      <div id="plQualities" class="qualities"></div>
+
+      <div class="rename-box">
+        <div class="folder-label" style="margin-bottom:6px;">
+          <span>نام دلخواه برای فایل‌ها و پوشه پلی‌لیست (اختیاری)</span>
+          <span id="renamePreview" class="muted">در صورت خالی بودن از نام اصلی ویدیوها استفاده می‌شود</span>
+        </div>
+        <div class="row">
+          <input type="text" id="customPlaylistName" oninput="updateRenamePreview()" style="direction:rtl; text-align:right;" placeholder="مثلاً: ریاضی_عمومی_۱ (فایل‌ها می‌شوند: 01 - ریاضی_عمومی_۱.mp4، 02 - ...)" />
+        </div>
+      </div>
+
+      <div class="row" style="justify-content: space-between; margin-top: 12px;">
+        <div class="row">
+          <button class="btn-secondary" onclick="toggleAllPlaylist(true)">انتخاب همه</button>
+          <button class="btn-secondary" onclick="toggleAllPlaylist(false)">لغو انتخاب همه</button>
+        </div>
+        <button class="btn-green" id="downloadPlBtn" onclick="startPlaylistDownload()">دانلود دسته‌ای موارد انتخاب‌شده</button>
+      </div>
+      <div id="plEntries" class="playlist-list"></div>
+    </div>
+
+    <div id="progressCard" class="card hidden">
+      <div class="overall-box">
+        <div class="row" style="justify-content: space-between;">
+          <div>
+            <strong style="font-size:1.02rem;">📦 وضعیت کل دانلود</strong>
+            <span id="overallCountBadge" class="badge info" style="margin-right:8px;">0 از 0</span>
+          </div>
+          <button id="cancelBtn" class="btn-danger" onclick="cancelDownload()" style="padding:8px 14px;">توقف همه</button>
+        </div>
+        <div class="muted" id="overallPhase" style="margin-top:6px;"></div>
+        <div class="progress-bar-wrap">
+          <div id="overallBar" class="progress-bar"></div>
+        </div>
+        <div class="row" style="justify-content: space-between; font-size:0.86rem; color:var(--muted);">
+          <span id="overallStats">0%</span>
+          <span id="overallSpeed" class="ltr"></span>
+        </div>
+      </div>
+
+      <div class="folder-label" style="margin-bottom:10px;">
+        <span>🎬 پیشرفت جداگانه هر ویدیو</span>
+      </div>
+      <div id="itemsProgressList" class="items-progress-list"></div>
+    </div>
+  </div>
+
+  <script>
+    let currentData = null;
+    let selectedQuality = "720";
+    let lastDetailLevel = "full";
+    let pollTimer = null;
+    let inspectTimer = null;
+    let cookieFilePath = "";
+    let lastBridgeConnected = null;
+
+    function formatBytesJs(bytes) {
+      if (!bytes || bytes <= 0) return "";
+      let val = Number(bytes);
+      const units = ["B", "KB", "MB", "GB"];
+      for (const u of units) {
+        if (val < 1024 || u === "GB") {
+          return (u === "MB" || u === "GB") ? `${val.toFixed(1)} ${u}` : `${Math.round(val)} ${u}`;
+        }
+        val /= 1024;
+      }
+      return "";
+    }
+
+    async function api(path, body = null) {
+      const opts = body ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      } : { method: "GET" };
+      const res = await fetch(path, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "خطای سرور");
+      return data;
+    }
+
+    function updateBridgeUI(b) {
+      const card = document.getElementById("bridgeCard");
+      const connBadge = document.getElementById("bridgeConnBadge");
+      const loginBadge = document.getElementById("bridgeLoginBadge");
+      const guide = document.getElementById("bridgeGuide");
+
+      if (b && b.connected) {
+        card.classList.add("connected");
+        const traffic = b.total_bytes_proxied > 0 ? ` • ترافیک عبوری: ${formatBytesJs(b.total_bytes_proxied)}` : "";
+        connBadge.textContent = `🟢 متصل به فایرفاکس${traffic}`;
+        connBadge.className = "badge ok";
+        guide.classList.add("hidden");
+
+        loginBadge.classList.remove("hidden");
+        if (b.has_youtube_login) {
+          loginBadge.textContent = "✅ لاگین یوتیوب فعال";
+          loginBadge.className = "badge ok";
+        } else {
+          loginBadge.textContent = "⚠️ بدون لاگین یوتیوب در فایرفاکس";
+          loginBadge.className = "badge warn";
+        }
+      } else {
+        card.classList.remove("connected");
+        connBadge.textContent = "🟠 اکستنشن فایرفاکس متصل نیست";
+        connBadge.className = "badge warn";
+        loginBadge.classList.add("hidden");
+        guide.classList.remove("hidden");
+      }
+
+      if (lastBridgeConnected !== Boolean(b && b.connected)) {
+        lastBridgeConnected = Boolean(b && b.connected);
+        if (document.getElementById("cookieSelect").value === "extension") {
+          verifyCookieStatus();
+        }
+      }
+    }
+
+    async function pollBridgeStatus() {
+      try {
+        const b = await api("/api/bridge/status");
+        updateBridgeUI(b);
+      } catch (_) {}
+    }
+
+    function onVpnModeToggle() {
+      const useVpn = document.getElementById("useFirefoxVpnCheck").checked;
+      const proxyRow = document.getElementById("directProxyRow");
+      if (useVpn) proxyRow.classList.add("hidden");
+      else proxyRow.classList.remove("hidden");
+      persistSettings();
+    }
+
+    function updateRenamePreview() {
+      const val = document.getElementById("customPlaylistName").value.trim();
+      const prev = document.getElementById("renamePreview");
+      if (!val) {
+        prev.textContent = "در صورت خالی بودن از نام اصلی ویدیوها استفاده می‌شود";
+      } else {
+        const ext = selectedQuality === "audio" ? "mp3" : "mp4";
+        prev.textContent = `خروجی: 01 - ${val}.${ext} ، 02 - ${val}.${ext} ...`;
+      }
+    }
+
+    function syncCookieFileUI() {
+      const val = document.getElementById("cookieSelect").value;
+      const btn = document.getElementById("pickCookieBtn");
+      const info = document.getElementById("cookieFileRow");
+      if (val === "file") {
+        btn.classList.remove("hidden");
+        if (cookieFilePath) {
+          info.textContent = cookieFilePath;
+          info.classList.remove("hidden");
+        } else {
+          info.classList.add("hidden");
+        }
+      } else {
+        btn.classList.add("hidden");
+        info.classList.add("hidden");
+      }
+    }
+
+    async function onCookieChange() {
+      syncCookieFileUI();
+      await persistSettings();
+      const val = document.getElementById("cookieSelect").value;
+      if (val === "file" && !cookieFilePath) {
+        showCookieBanner("warn", "لطفاً روی «انتخاب فایل» کلیک کنید و فایل cookies.txt را انتخاب نمایید.");
+        return;
+      }
+      await verifyCookieStatus();
+    }
+
+    async function pickCookieFile() {
+      const res = await api("/api/pick-cookies", {});
+      if (res.path) {
+        cookieFilePath = res.path;
+        syncCookieFileUI();
+        await verifyCookieStatus();
+      }
+    }
+
+    function getCookieSource() {
+      const val = document.getElementById("cookieSelect").value;
+      return val === "file" ? cookieFilePath : val;
+    }
+
+    function showCookieBanner(kind, message) {
+      const el = document.getElementById("cookieStatusBanner");
+      if (!message) {
+        el.classList.add("hidden");
+        return;
+      }
+      el.textContent = message;
+      el.className = "cookie-banner " + kind;
+      el.classList.remove("hidden");
+    }
+
+    async function verifyCookieStatus() {
+      const src = getCookieSource();
+      const mode = document.getElementById("cookieSelect").value;
+      if (mode === "file" && !cookieFilePath) {
+        showCookieBanner("warn", "هنوز فایل cookies.txt انتخاب نشده است.");
+        return;
+      }
+      try {
+        const res = await api("/api/check-cookies", {
+          cookie_source: src,
+          cookie_mode: mode,
+          cookie_file: cookieFilePath,
+        });
+        const kind = res.status === "authenticated" ? "ok" : (res.status === "error" ? "err" : (res.status === "unauthenticated" ? "warn" : ""));
+        showCookieBanner(kind, res.message);
+      } catch (e) {
+        showCookieBanner("err", e.message);
+      }
+    }
+
+    async function persistSettings() {
+      try {
+        await api("/api/save-settings", {
+          output_dir: document.getElementById("outputDir").value.trim(),
+          use_firefox_vpn: document.getElementById("useFirefoxVpnCheck").checked,
+          cookie_mode: document.getElementById("cookieSelect").value,
+          cookie_file: cookieFilePath,
+          proxy_url: document.getElementById("proxyInput").value.trim(),
+        });
+      } catch (_) {}
+    }
+
+    async function init() {
+      const cfg = await api("/api/config");
+      document.getElementById("outputDir").value = cfg.default_dir || "";
+      document.getElementById("useFirefoxVpnCheck").checked = cfg.use_firefox_vpn !== false;
+      document.getElementById("proxyInput").value = cfg.proxy_url || "";
+      cookieFilePath = cfg.cookie_file || "";
+      const sel = document.getElementById("cookieSelect");
+      if (cfg.cookie_mode && Array.from(sel.options).some(o => o.value === cfg.cookie_mode)) {
+        sel.value = cfg.cookie_mode;
+      } else {
+        sel.value = "extension";
+      }
+      syncCookieFileUI();
+      onVpnModeToggle();
+      updateBridgeUI(cfg.bridge);
+
+      const badge = document.getElementById("ffmpegBadge");
+      if (cfg.has_ffmpeg) {
+        badge.textContent = "ffmpeg آماده است (ادغام صدا و تصویر فعال)";
+        badge.className = "badge ok";
+      } else {
+        badge.textContent = "ffmpeg یافت نشد";
+        badge.className = "badge warn";
+      }
+
+      // Pre-fill URL if opened from Firefox Extension popup / YouTube page button
+      const params = new URLSearchParams(window.location.search);
+      const preUrl = params.get("url");
+      if (preUrl) {
+        document.getElementById("urlInput").value = preUrl;
+      }
+
+      verifyCookieStatus();
+      refreshStatus();
+      setInterval(pollBridgeStatus, 2500);
+    }
+
+    function hideAllResults() {
+      ["choiceCard", "videoCard", "playlistCard", "inspectError"].forEach(id => {
+        document.getElementById(id).classList.add("hidden");
+      });
+    }
+
+    function setInspectButtonsDisabled(disabled, labelText = null) {
+      const fastBtn = document.getElementById("inspectFastBtn");
+      const fullBtn = document.getElementById("inspectFullBtn");
+      fastBtn.disabled = disabled;
+      fullBtn.disabled = disabled;
+      if (!disabled) {
+        fastBtn.textContent = "⚡ بررسی سریع";
+        fullBtn.textContent = "🔍 بررسی کامل";
+      } else if (labelText) {
+        if (lastDetailLevel === "fast") fastBtn.textContent = labelText;
+        else fullBtn.textContent = labelText;
+      }
+    }
+
+    async function inspectUrl(mode, detailLevel = "full") {
+      lastDetailLevel = detailLevel;
+      const url = document.getElementById("urlInput").value.trim();
+      const errEl = document.getElementById("inspectError");
+      const progWrap = document.getElementById("inspectProgressWrap");
+      if (!url) {
+        errEl.textContent = "لطفاً لینک یوتیوب را وارد کنید.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      const cookieMode = document.getElementById("cookieSelect").value;
+      if (cookieMode === "file" && !cookieFilePath) {
+        errEl.textContent = "گزینه «فایل cookies.txt» انتخاب شده اما فایلی انتخاب نشده است.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      if (inspectTimer) {
+        clearInterval(inspectTimer);
+        inspectTimer = null;
+      }
+
+      hideAllResults();
+      setInspectButtonsDisabled(true, "در حال بررسی...");
+      progWrap.classList.remove("hidden");
+      document.getElementById("inspectProgressText").textContent =
+        detailLevel === "fast" ? "در حال دریافت سریع از طریق پل فایرفاکس..." : "در حال بررسی از طریق فایرفاکس...";
+      document.getElementById("inspectProgressPct").textContent = "0%";
+      document.getElementById("inspectProgressBar").style.width = "0%";
+
+      try {
+        await api("/api/inspect-start", {
+          url,
+          mode,
+          cookie_source: getCookieSource(),
+          cookie_mode: cookieMode,
+          cookie_file: cookieFilePath,
+          proxy_url: document.getElementById("proxyInput").value.trim(),
+          detail_level: detailLevel,
+          use_firefox_vpn: document.getElementById("useFirefoxVpnCheck").checked,
+        });
+        inspectTimer = setInterval(pollInspectStatus, 350);
+      } catch (e) {
+        progWrap.classList.add("hidden");
+        errEl.textContent = e.message;
+        errEl.classList.remove("hidden");
+        setInspectButtonsDisabled(false);
+      }
+    }
+
+    async function pollInspectStatus() {
+      const progWrap = document.getElementById("inspectProgressWrap");
+      const errEl = document.getElementById("inspectError");
+      try {
+        const st = await api("/api/inspect-status");
+        if (st.status === "running") {
+          document.getElementById("inspectProgressText").textContent = st.message || "در حال بررسی...";
+          const pct = st.total > 0 ? st.percent : 15;
+          document.getElementById("inspectProgressPct").textContent = st.total > 0 ? `${st.percent}%` : "";
+          document.getElementById("inspectProgressBar").style.width = `${pct}%`;
+          return;
+        }
+
+        clearInterval(inspectTimer);
+        inspectTimer = null;
+        progWrap.classList.add("hidden");
+        setInspectButtonsDisabled(false);
+
+        if (st.status === "error") {
+          errEl.textContent = st.error || "خطا در بررسی لینک";
+          errEl.classList.remove("hidden");
+          return;
+        }
+
+        if (st.status === "done" && st.result) {
+          currentData = st.result;
+          if (st.result.type === "choice") {
+            document.getElementById("choiceCard").classList.remove("hidden");
+          } else if (st.result.type === "video") {
+            renderVideo(st.result);
+          } else if (st.result.type === "playlist") {
+            renderPlaylist(st.result);
+          }
+        }
+      } catch (e) {
+        clearInterval(inspectTimer);
+        inspectTimer = null;
+        progWrap.classList.add("hidden");
+        setInspectButtonsDisabled(false);
+        errEl.textContent = e.message;
+        errEl.classList.remove("hidden");
+      }
+    }
+
+    function resolvePlaylistEntryForQuality(entry, qKey) {
+      if (entry.error) {
+        const label = entry.unavailable ? "ویدیو غیرقابل دسترس" : "حجم نامشخص";
+        return { bytes: 0, text: label, isFallback: false, isError: Boolean(entry.unavailable), tooltip: entry.error };
+      }
+      if (currentData && currentData.detail_level === "fast") {
+        return { bytes: 0, text: "حالت سریع", isFallback: false, isError: false, tooltip: "" };
+      }
+      const sizes = entry.sizes || {};
+      if (qKey === "audio") {
+        const b = sizes["audio"] || 0;
+        return { bytes: b, text: b > 0 ? formatBytesJs(b) : "نامشخص", isFallback: false, isError: false, tooltip: "" };
+      }
+      const targetH = Number(qKey);
+      const heights = entry.heights || [];
+      if (heights.includes(targetH)) {
+        const b = sizes[String(targetH)] || 0;
+        return { bytes: b, text: b > 0 ? formatBytesJs(b) : "نامشخص", isFallback: false, isError: false, tooltip: "" };
+      }
+      if (heights.length > 0) {
+        const lower = heights.find(h => h <= targetH);
+        const actualH = lower !== undefined ? lower : heights[heights.length - 1];
+        const b = sizes[String(actualH)] || 0;
+        const sizeStr = b > 0 ? formatBytesJs(b) : "نامشخص";
+        return { bytes: b, text: `${sizeStr} (${actualH}p)`, isFallback: true, isError: false, tooltip: "" };
+      }
+      return { bytes: 0, text: "نامشخص", isFallback: false, isError: false, tooltip: "" };
+    }
+
+    function renderVideo(v) {
+      document.getElementById("videoTitle").textContent = v.title;
+      document.getElementById("videoSub").textContent =
+        `مدت: ${v.duration_text}` + (v.uploader ? `  •  کانال: ${v.uploader}` : "");
+      const thumb = document.getElementById("videoThumb");
+      if (v.thumbnail) {
+        thumb.src = v.thumbnail;
+        thumb.classList.remove("hidden");
+      } else {
+        thumb.classList.add("hidden");
+      }
+
+      const container = document.getElementById("videoQualities");
+      container.innerHTML = "";
+      const keys = v.qualities.map(q => q.key);
+      selectedQuality = keys.includes("720") ? "720" : (keys.includes("480") ? "480" : keys[0]);
+
+      v.qualities.forEach(q => {
+        const div = document.createElement("div");
+        div.className = "q-item" + (q.key === selectedQuality ? " selected" : "");
+        div.innerHTML = `<div class="q-title">${escapeHtml(q.label)}</div>` +
+          `<div class="q-size">${q.size_text ? escapeHtml(q.size_text) : "حجم نامشخص"}</div>`;
+        div.onclick = () => {
+          selectedQuality = q.key;
+          container.querySelectorAll(".q-item").forEach(el => el.classList.remove("selected"));
+          div.classList.add("selected");
+        };
+        container.appendChild(div);
+      });
+      document.getElementById("videoCard").classList.remove("hidden");
+    }
+
+    function renderPlaylist(pl) {
+      const isFast = pl.detail_level === "fast";
+      document.getElementById("plTitle").textContent = pl.title;
+      document.getElementById("plMeta").textContent =
+        `تعداد کل ویدیوها: ${pl.count}` + (isFast ? " • حالت بررسی سریع (شروع فوری بدون محاسبه قبلی حجم)" : "");
+      document.getElementById("plQualityHeader").textContent =
+        isFast ? "کیفیت مورد نظر برای دانلود دسته‌ای:" : "کیفیت‌های موجود در این پلی‌لیست:";
+
+      const warnBanner = document.getElementById("plWarningBanner");
+      if (pl.warning) {
+        warnBanner.textContent = pl.warning;
+        warnBanner.classList.remove("hidden");
+      } else {
+        warnBanner.classList.add("hidden");
+      }
+
+      const keys = pl.qualities.map(q => q.key);
+      selectedQuality = keys.includes("480") ? "480" : (keys.includes("720") ? "720" : keys[0]);
+
+      const qContainer = document.getElementById("plQualities");
+      qContainer.innerHTML = "";
+      pl.qualities.forEach(q => {
+        const div = document.createElement("div");
+        div.className = "q-item" + (q.key === selectedQuality ? " selected" : "");
+        div.dataset.qkey = q.key;
+        div.innerHTML = `<div class="q-title">${escapeHtml(q.label)}</div>` +
+          `<div class="q-size" id="plQSize_${q.key}"></div>`;
+        div.onclick = () => {
+          selectedQuality = q.key;
+          qContainer.querySelectorAll(".q-item").forEach(el => el.classList.remove("selected"));
+          div.classList.add("selected");
+          updatePlaylistSizesUI();
+          updateRenamePreview();
+        };
+        qContainer.appendChild(div);
+      });
+
+      document.getElementById("customPlaylistName").value = "";
+      updateRenamePreview();
+
+      const list = document.getElementById("plEntries");
+      list.innerHTML = "";
+      pl.entries.forEach(item => {
+        const row = document.createElement("label");
+        row.className = "pl-item";
+        const checkAttr = item.unavailable ? "disabled" : "checked";
+        row.innerHTML = `
+          <input type="checkbox" class="pl-check" value="${item.index}" ${checkAttr} onchange="updatePlaylistSizesUI()" />
+          <span class="pl-idx">${item.index}.</span>
+          <span class="pl-title">${escapeHtml(item.title)}</span>
+          <span class="pl-size" id="plEntrySize_${item.index}">--</span>
+          <span class="pl-dur">${escapeHtml(item.duration_text)}</span>
+        `;
+        list.appendChild(row);
+      });
+
+      updatePlaylistSizesUI();
+      document.getElementById("playlistCard").classList.remove("hidden");
+    }
+
+    function updatePlaylistSizesUI() {
+      if (!currentData || currentData.type !== "playlist") return;
+      const checkedSet = new Set(
+        Array.from(document.querySelectorAll(".pl-check:checked")).map(cb => Number(cb.value))
+      );
+
+      let selectedTotalBytes = 0;
+      currentData.entries.forEach(entry => {
+        const resolved = resolvePlaylistEntryForQuality(entry, selectedQuality);
+        const badge = document.getElementById(`plEntrySize_${entry.index}`);
+        if (badge) {
+          badge.textContent = resolved.text;
+          badge.title = resolved.tooltip || "";
+          badge.className = "pl-size" + (resolved.isError ? " err" : (resolved.isFallback ? " fallback" : ""));
+        }
+        if (checkedSet.has(entry.index) && resolved.bytes > 0) {
+          selectedTotalBytes += resolved.bytes;
+        }
+      });
+
+      currentData.qualities.forEach(q => {
+        let sumB = 0;
+        currentData.entries.forEach(entry => {
+          if (checkedSet.has(entry.index)) {
+            sumB += resolvePlaylistEntryForQuality(entry, q.key).bytes;
+          }
+        });
+        const el = document.getElementById(`plQSize_${q.key}`);
+        if (el) el.textContent = sumB > 0 ? `مجموع: ${formatBytesJs(sumB)}` : "";
+      });
+
+      const totalBadge = document.getElementById("plTotalSizeBadge");
+      const countTxt = `${checkedSet.size} ویدیو انتخاب شده`;
+      totalBadge.textContent = selectedTotalBytes > 0
+        ? `${countTxt} • مجموع حجم: ${formatBytesJs(selectedTotalBytes)}`
+        : countTxt;
+    }
+
+    function toggleAllPlaylist(checked) {
+      document.querySelectorAll(".pl-check:not(:disabled)").forEach(cb => { cb.checked = checked; });
+      updatePlaylistSizesUI();
+    }
+
+    async function startSingleDownload() {
+      if (!currentData || currentData.type !== "video") return;
+      const qObj = (currentData.qualities || []).find(q => q.key === selectedQuality);
+      const expectedBytes = qObj && qObj.size_bytes ? qObj.size_bytes : 0;
+      const outputDir = document.getElementById("outputDir").value.trim();
+      await startJob(
+        [{ index: 1, title: currentData.title, url: currentData.url, expected_bytes: expectedBytes }],
+        outputDir,
+        null
+      );
+    }
+
+    async function startPlaylistDownload() {
+      if (!currentData || currentData.type !== "playlist") return;
+      const selectedIdx = new Set(
+        Array.from(document.querySelectorAll(".pl-check:checked")).map(cb => Number(cb.value))
+      );
+      const items = currentData.entries
+        .filter(e => selectedIdx.has(e.index))
+        .map(e => ({
+          index: e.index,
+          title: e.title,
+          url: e.url,
+          expected_bytes: resolvePlaylistEntryForQuality(e, selectedQuality).bytes || 0,
+        }));
+
+      if (items.length === 0) {
+        alert("حداقل یک ویدیو را انتخاب کنید.");
+        return;
+      }
+      const outputDir = document.getElementById("outputDir").value.trim();
+      const customName = document.getElementById("customPlaylistName").value.trim();
+      await startJob(items, outputDir, currentData.title, customName);
+    }
+
+    async function startJob(items, outputDir, playlistTitle, customName = "") {
+      try {
+        await api("/api/download", {
+          items,
+          quality: selectedQuality,
+          output_dir: outputDir,
+          playlist_title: playlistTitle,
+          cookie_source: getCookieSource(),
+          cookie_mode: document.getElementById("cookieSelect").value,
+          cookie_file: cookieFilePath,
+          proxy_url: document.getElementById("proxyInput").value.trim(),
+          custom_name: customName,
+          use_firefox_vpn: document.getElementById("useFirefoxVpnCheck").checked,
+        });
+        document.getElementById("progressCard").classList.remove("hidden");
+        startPolling();
+      } catch (e) {
+        alert(e.message);
+      }
+    }
+
+    function startPolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(refreshStatus, 400);
+      refreshStatus();
+    }
+
+    function statusBadgeInfo(item) {
+      switch (item.status) {
+        case "downloading": return { cls: "badge info", text: `در حال دانلود • ${item.percent || 0}%` };
+        case "merging": return { cls: "badge warn", text: "در حال ادغام صدا و تصویر..." };
+        case "completed": return { cls: "badge ok", text: "تکمیل شد ✅ (100%)" };
+        case "error": return { cls: "badge err", text: "خطا ⚠️" };
+        case "cancelled": return { cls: "badge", text: "لغو شد" };
+        default: return { cls: "badge", text: "در صف انتظار" };
+      }
+    }
+
+    async function refreshStatus() {
+      const s = await api("/api/status");
+      if (s.status === "idle") return;
+
+      document.getElementById("progressCard").classList.remove("hidden");
+      document.getElementById("overallCountBadge").textContent =
+        `${s.completed_count || 0} از ${s.total_items || 0} کامل شده`;
+      document.getElementById("overallPhase").textContent = s.phase || "";
+      document.getElementById("overallBar").style.width = `${s.overall_percent || 0}%`;
+
+      const dlPart = s.overall_downloaded_text || "0 B";
+      const totPart = s.overall_total_text ? ` از ${s.overall_total_text}` : "";
+      document.getElementById("overallStats").textContent =
+        `پیشرفت کل: ${s.overall_percent || 0}%  •  دانلود شده: ${dlPart}${totPart}`;
+      document.getElementById("overallSpeed").textContent = s.speed_text ? `سرعت فعلی: ${s.speed_text}` : "";
+      document.getElementById("cancelBtn").disabled = s.status !== "running";
+
+      const listEl = document.getElementById("itemsProgressList");
+      listEl.innerHTML = (s.items || []).map(it => {
+        const bInfo = statusBadgeInfo(it);
+        const sizeInfo = it.total_text
+          ? `${it.downloaded_text || "0 B"} / ${it.total_text}`
+          : (it.downloaded_text || "حجم در حال محاسبه...");
+        const speedEta = [
+          it.speed_text ? `سرعت: ${it.speed_text}` : "",
+          it.eta_text ? `باقیمانده: ${it.eta_text}` : "",
+          it.filename ? `فایل: ${it.filename}` : "",
+        ].filter(Boolean).join(" • ");
+
+        return `
+          <div class="dl-item-card">
+            <div class="dl-item-top">
+              <span class="dl-item-title">${it.index}. ${escapeHtml(it.title)}</span>
+              <span class="${bInfo.cls}">${escapeHtml(bInfo.text)}</span>
+            </div>
+            <div class="progress-bar-wrap small">
+              <div class="progress-bar item-${it.status}" style="width: ${it.percent || 0}%;"></div>
+            </div>
+            <div class="dl-item-bottom">
+              <span class="ltr">${escapeHtml(sizeInfo)}</span>
+              <span>${escapeHtml(speedEta)}</span>
+            </div>
+            ${it.error ? `<div class="err-text">⚠️ ${escapeHtml(it.error)}</div>` : ""}
+          </div>
+        `;
+      }).join("");
+
+      if (s.status !== "running" && pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    async function cancelDownload() { await api("/api/cancel", {}); }
+    async function pickFolder() {
+      const current = document.getElementById("outputDir").value.trim();
+      const res = await api("/api/pick-folder", { initial_dir: current });
+      if (res.path) document.getElementById("outputDir").value = res.path;
+    }
+    async function openFolder() {
+      const current = document.getElementById("outputDir").value.trim();
+      await api("/api/open-folder", { path: current });
+    }
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
+
+    init();
+  </script>
+</body>
+</html>
